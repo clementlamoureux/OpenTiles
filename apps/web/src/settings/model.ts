@@ -14,8 +14,25 @@ export type TriState = 'system' | 'on' | 'off';
 
 export type Language = Lang;
 
-/** Light or dark colours, or as the device has it (P5-09). */
-export type Appearance = 'system' | 'light' | 'dark';
+/**
+ * The colours: as the device has it, light, or one of the dark themes (P5-09). `dark` is the
+ * original teal-tinted dark; `dark-neutral` a plain grey one; `nord` and `macchiato` follow the Nord
+ * and Catppuccin Macchiato palettes. Each sets `data-theme` on <html> (tokens.css).
+ */
+export const APPEARANCES = [
+  'system',
+  'light',
+  'dark',
+  'dark-neutral',
+  'nord',
+  'macchiato',
+] as const;
+export type Appearance = (typeof APPEARANCES)[number];
+
+/** A stored or chosen value as an appearance, the device's when it is not one the app has. */
+export function asAppearance(value: unknown): Appearance {
+  return APPEARANCES.find((a) => a === value) ?? 'system';
+}
 
 export interface PedalSettings {
   enabled: boolean;
@@ -185,7 +202,7 @@ export function normaliseSettings(value: unknown): AppSettings {
     typeof v.pedal === 'object' && v.pedal !== null ? (v.pedal as Record<string, unknown>) : {};
   return {
     language: asLang(v.language),
-    appearance: v.appearance === 'light' || v.appearance === 'dark' ? v.appearance : 'system',
+    appearance: asAppearance(v.appearance),
     largePrint: bool(v.largePrint, d.largePrint),
     highContrast: tri(v.highContrast, d.highContrast),
     reducedMotion: tri(v.reducedMotion, d.reducedMotion),
