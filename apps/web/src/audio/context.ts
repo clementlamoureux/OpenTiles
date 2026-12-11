@@ -30,36 +30,136 @@ export function audioContext(): AudioContext | null {
 }
 
 /**
+ * False while no gesture is under way and no context exists yet: then a browser that requires a
+ * gesture refuses the new context ("The AudioContext was not allowed to start"). A touch's
+ * pointerdown is such a moment in Chrome on Android, which lets sound start only once the finger
+ * lifts; a context it made there stayed silent, and Listen played nothing. Where the browser does
+ * not say (no `navigator.userActivation`), sound may always be tried.
+ */
+export function soundMayStart(): boolean {
+  if (context) return true;
+  const activation = (navigator as Navigator & { userActivation?: UserActivation }).userActivation;
+  return !activation || activation.isActive;
+}
+
+/** Where the latency this device's sound needs is kept, once the low-latency output failed. */
+const LATENCY_KEY = 'opentiles.audio.latencyHint';
+/** How long a new context's clock is watched on Android before it is trusted. */
+const STALL_CHECK_MS = 400;
+/** Below this share of real time, the clock is taken for stalled (one Android tablet ran 0.02x). */
+const STALL_SPEED = 0.1;
+/** The first try at sound on this page, shared by every call that comes meanwhile. */
+let opening: Promise<void> | null = null;
+/** True once that first try has ended: later calls resume at once, inside their own gesture. */
+let opened = false;
+
+function contextClass(): typeof AudioContext {
+  const Ctor =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) throw new Error(t('This browser does not support Web Audio.'));
+  return Ctor;
+}
+
+/** The latency asked for: low unless this device's low-latency output was found silent. */
+function latencyHint(): AudioContextLatencyCategory {
+  try {
+    return window.localStorage?.getItem(LATENCY_KEY) === 'playback' ? 'playback' : 'interactive';
+  } catch {
+    return 'interactive';
+  }
+}
+
+function makeContext(hint: AudioContextLatencyCategory): AudioContext {
+  const ctx = new (contextClass())({ latencyHint: hint });
+  // Test doubles may have no events; the screen then hears of changes from the calls here.
+  ctx.addEventListener?.('statechange', soundChanged);
+  return ctx;
+}
+
+async function resumeContext(ctx: AudioContext): Promise<void> {
+  if (ctx.state === 'running') return;
+  let timer = 0;
+  resuming = true;
+  await Promise.race([
+    ctx.resume(),
+    new Promise<void>((resolve) => {
+      timer = window.setTimeout(resolve, RESUME_WAIT_MS);
+    }),
+  ]).finally(() => {
+    window.clearTimeout(timer);
+    resuming = false;
+  });
+}
+
+/**
+ * Android, as far as the page can tell: its user agent says so, or, on a tablet showing the
+ * desktop site (Chrome's default on large tablets), it says Linux on a touch screen. Not Apple:
+ * WebKit would not let a context made after the check start without another tap.
+ */
+function mayStall(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent ?? '';
+  if (/Android/i.test(ua)) return true;
+  return /Linux/i.test(ua) && !/Macintosh|iPhone|iPad/i.test(ua) && navigator.maxTouchPoints > 0;
+}
+
+/**
+ * True when `ctx` says it runs but its clock hardly moves. Some Android tablets open Chrome's
+ * low-latency output and then never pull sound from it: the context is "running", nothing is heard
+ * anywhere in the app, and the practice clock stands still. Their normal output works.
+ */
+async function stalled(ctx: AudioContext): Promise<boolean> {
+  const ct0 = ctx.currentTime;
+  const p0 = performance.now();
+  await new Promise<void>((resolve) => window.setTimeout(resolve, STALL_CHECK_MS));
+  const real = (performance.now() - p0) / 1000;
+  return ctx.state === 'running' && ctx.currentTime - ct0 < real * STALL_SPEED;
+}
+
+/**
+ * Makes the context and starts it. On Android, a low-latency context whose clock does not move is
+ * swapped for one on the normal output, and the device keeps that choice. The swap happens while
+ * the tap's user activation still holds, so the new context may start too.
+ */
+async function open(): Promise<void> {
+  const hint = latencyHint();
+  context = makeContext(hint);
+  await resumeContext(context);
+  if (hint !== 'interactive' || !mayStall() || context.state !== 'running') return;
+  if (!(await stalled(context))) return;
+  const dead = context;
+  dead.removeEventListener?.('statechange', soundChanged);
+  void dead.close().catch(() => {});
+  try {
+    window.localStorage?.setItem(LATENCY_KEY, 'playback');
+  } catch {
+    // Not kept: the next visit checks again.
+  }
+  context = makeContext('playback');
+  // The clock steps back to the new context's: what keeps times moves them (`clockSwitches`).
+  if (ran) switches += 1;
+  await resumeContext(context);
+}
+
+/**
  * Call from a user-gesture handler. Returns the context, running unless the browser could not
  * start it within a moment: Firefox keeps `resume()` pending while it cannot open a sound device
  * or still blocks audio, and the button that asked for sound must not freeze because of that.
  */
 export async function unlockAudio(): Promise<AudioContext> {
-  if (!context) {
-    const Ctor =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor) throw new Error(t('This browser does not support Web Audio.'));
-    context = new Ctor({ latencyHint: 'interactive' });
-    // Test doubles may have no events; the screen then hears of changes from the calls here.
-    context.addEventListener?.('statechange', soundChanged);
-  }
-  if (context.state !== 'running') {
-    let timer = 0;
-    resuming = true;
-    await Promise.race([
-      context.resume(),
-      new Promise<void>((resolve) => {
-        timer = window.setTimeout(resolve, RESUME_WAIT_MS);
-      }),
-    ]).finally(() => {
-      window.clearTimeout(timer);
-      resuming = false;
+  if (!opened) {
+    opening ??= open().finally(() => {
+      opened = true;
     });
+    // A call while the first try is on its way waits for the context that try ends with.
+    await opening;
   }
+  const ctx = context as AudioContext;
+  await resumeContext(ctx);
   // WebKit does not always fire statechange when it lets sound run again.
   soundChanged();
-  return context;
+  return ctx;
 }
 
 /**

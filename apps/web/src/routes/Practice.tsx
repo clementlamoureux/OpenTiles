@@ -46,6 +46,7 @@ import {
   clockSwitches,
   now,
   onSoundChange,
+  soundMayStart,
   soundPaused,
   unlockAudio,
   whileSoundRuns,
@@ -953,7 +954,9 @@ function PracticeView({
   // key waits for it: a moment, never more than SOUND_WAIT_MS after the first try began.
   const firstSound = useRef<{ until: number; ready: Promise<void> } | null>(null);
   const waitForSound = (): Promise<void> | null => {
-    if (audioStarted() || soundTried.current || !session.playsOtherHand) return null;
+    if (audioStarted() || soundTried.current || !session.playsOtherHand || !soundMayStart()) {
+      return null;
+    }
     if (!firstSound.current) {
       firstSound.current = { until: performance.now() + SOUND_WAIT_MS, ready: startSound() };
     }
@@ -977,16 +980,18 @@ function PracticeView({
   // keyboard's echo sound in wait mode too.
   useEffect(() => {
     const start = () => {
-      if (!audioStarted()) ensureAudio().catch(() => {});
+      if (!audioStarted() && soundMayStart()) ensureAudio().catch(() => {});
     };
-    window.addEventListener('pointerdown', start, true);
-    window.addEventListener('keydown', start, true);
+    // A touch's pointerdown is no user gesture in Chrome on Android, which lets sound start only
+    // once the finger lifts (pointerup, touchend, click): the context is made then, not before
+    // (soundMayStart), so the first tap counts.
+    const events = ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'] as const;
+    for (const type of events) window.addEventListener(type, start, true);
     // The first key tapped or typed waits a moment for sound to start: the step it completes plays
     // the other hand, and its time is on the clock every later note uses.
     touch.current.waitFor = waitForSound;
     return () => {
-      window.removeEventListener('pointerdown', start, true);
-      window.removeEventListener('keydown', start, true);
+      for (const type of events) window.removeEventListener(type, start, true);
     };
   });
 
@@ -1061,7 +1066,7 @@ function PracticeView({
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
-    void ensureAudio();
+    if (soundMayStart()) ensureAudio().catch(() => {});
     // The tap that starts the count-in plays no key.
     if (session.status().tapToStart) return;
     const pitch = pitchAt(e);
