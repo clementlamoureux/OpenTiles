@@ -50,6 +50,9 @@ and track your progress. No account, no tracking, no payment. Ever.
   hands; and scales in every key with the fingering scale books print, from the sheet or from
   memory, with how even you played them. The chords and scales that went wrong most come back to
   practise next.
+- **Free play.** The practice screen with no piece: play on your MIDI keyboard (sustain pedal included), the
+  on-screen or computer keys, record what you play, listen back, save it as a MIDI or WAV file, or
+  add it to your library to practise.
 - **The Player.** Your whole library and the catalogue played like a self-playing grand piano, on
   your keyboard's own sound when one is connected, with the sustain pedal and phrasing, a score's
   own dynamics, a queue and a music-stand view.

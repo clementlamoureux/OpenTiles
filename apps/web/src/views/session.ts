@@ -45,6 +45,9 @@ import { TempoMap } from '@opentiles/song-model';
 import type { Hand, Song, SongNote } from '@opentiles/song-model';
 import type { PianoSynth } from '../audio/synth';
 import type { Instrument, Voice } from '../audio/instrument';
+import { LiveSound } from '../freeplay/live-sound';
+import { Recorder } from '../freeplay/recorder';
+import type { RecordedNote } from '../freeplay/recorder';
 
 export type PracticeMode = 'wait' | 'listen' | 'play-along';
 
@@ -194,6 +197,8 @@ export interface SessionStatus {
   holds: HoldStats;
   /** True once a finished run has something to play back. */
   recorded: boolean;
+  /** Free play is recording what is played. */
+  recordingFree: boolean;
   /** Perfect, good, missed and wrong notes and the streak, for the live stats strip (P5-07). */
   live: LiveStats;
   /** The big number of the count-in (3, 2, 1), or null when none is running. */
@@ -319,6 +324,16 @@ export class PracticeSession {
    */
   midiEcho: Instrument | null = null;
   private echoVoices = new Map<number, Voice>();
+  /**
+   * Free play: no piece to follow. Keys are not judged and the run never ends; the on-screen and
+   * computer keys sound for as long as they are held, the sustain pedal holds every key let go,
+   * and what is played between `startRecording` and `stopRecording` is kept.
+   */
+  free = false;
+  private readonly freeSound = new LiveSound(() => this.synth);
+  private readonly freeEcho = new LiveSound(() => this.midiEcho);
+  private readonly freeRecorder = new Recorder();
+  private pedalDown = false;
   /** Where each key still down came from, so one input's keys can be let go alone. */
   private readonly keySources = new Map<number, InputSource>();
 
@@ -560,7 +575,9 @@ export class PracticeSession {
       mode: this.mode,
       playing: this.playing,
       finished:
-        this.loop === null && (this.mode === 'wait' ? this.wait.finished : this.summary !== null),
+        !this.free &&
+        this.loop === null &&
+        (this.mode === 'wait' ? this.wait.finished : this.summary !== null),
       stepIndex: this.wait.index,
       stepCount: this.steps.length,
       correct:
@@ -574,6 +591,7 @@ export class PracticeSession {
       metronome: this.metronome,
       holds: { ...this.holdStats },
       recorded: this.recording !== null && this.recorder.notes.length > 0,
+      recordingFree: this.freeRecorder.recording,
       live: { ...this.tally.stats },
       countdown: this.countdownNumber(),
       tapToStart: this.leadPending,
@@ -973,6 +991,10 @@ export class PracticeSession {
   input(e: NoteEvent): void {
     const t = this.time();
     this.lastInputAt = t;
+    if (this.free) {
+      this.freeInput(e, t);
+      return;
+    }
     if (e.source === 'touch' && this.soundForTouch && this.synth) {
       this.synth.play(e.pitch, t, 0.6, e.velocity ?? 90);
     }
@@ -1070,8 +1092,62 @@ export class PracticeSession {
     this.emitStatus();
   }
 
+  private freeInput(e: NoteEvent, t: number): void {
+    const velocity = e.velocity ?? 90;
+    const midi = e.source === 'midi' || e.source === 'native-midi';
+    if (e.source === 'touch' && this.soundForTouch) this.freeSound.press(e.pitch, velocity);
+    if (midi) this.freeEcho.press(e.pitch, velocity);
+    if (e.source !== 'microphone') {
+      this.keySources.set(e.pitch, e.source);
+      this.keys.set(e.pitch, 'held');
+    }
+    this.strikes.set(e.pitch, t);
+    this.freeRecorder.press(e.pitch, velocity, e.time - (this.latency[e.source] ?? 0));
+    this.emitStatus();
+  }
+
+  /** The sustain pedal of a MIDI keyboard (free play): keys let go keep sounding while it is down. */
+  pedal(down: boolean, time = this.time()): void {
+    this.pedalDown = down;
+    if (!this.free) return;
+    this.freeSound.pedal(down);
+    this.freeEcho.pedal(down);
+    this.freeRecorder.pedal(down, time);
+  }
+
+  /** True while free play is recording. */
+  get recordingFree(): boolean {
+    return this.freeRecorder.recording;
+  }
+
+  /** Seconds since free play started recording, or 0. */
+  recordedFor(): number {
+    return this.freeRecorder.elapsed(this.time());
+  }
+
+  /** Starts recording what is played (free play). */
+  startRecording(): void {
+    this.freeRecorder.start(this.time(), this.pedalDown);
+    this.emitStatus();
+  }
+
+  /** Stops recording; returns the notes played since `startRecording`, from 0. */
+  stopRecording(): RecordedNote[] {
+    const notes = this.freeRecorder.stop(this.time());
+    this.emitStatus();
+    return notes;
+  }
+
   /** A key came up; `time` is the input's own time for it (practice clock). */
   release(pitch: number, time = this.time()): void {
+    if (this.free) {
+      this.keys.delete(pitch);
+      this.keySources.delete(pitch);
+      this.freeSound.release(pitch);
+      this.freeEcho.release(pitch);
+      this.freeRecorder.release(pitch, time);
+      return;
+    }
     this.keys.delete(pitch);
     this.keySources.delete(pitch);
     this.recorder.noteOff(pitch, time);
@@ -1374,6 +1450,10 @@ export class PracticeSession {
   }
 
   stop(): void {
+    if (this.free) {
+      this.freeSound.silence();
+      this.freeEcho.silence();
+    }
     this.timeline = null;
     this.scorer = null;
     this.playback = null;

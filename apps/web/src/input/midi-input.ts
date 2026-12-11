@@ -5,7 +5,7 @@
 import type { InputAdapter, NoteEvent } from '@opentiles/practice';
 import { now } from '../audio/context';
 import { audioTimeOf } from './clock-sync';
-import { parseMidiMessage } from './midi-message';
+import { parseMidiMessage, parseSustainPedal } from './midi-message';
 import { t } from '../i18n';
 import { NativeMidiInput, nativeMidiAvailable } from './native-midi-input';
 import type { MidiSink } from '../audio/midi-out';
@@ -23,6 +23,11 @@ export interface MidiKeyboardInput extends InputAdapter {
    */
   onKeysLost: (pitches: number[], time: number) => void;
   onDevicesChanged: (names: string[]) => void;
+  /**
+   * The sustain pedal pressed (true) or let go, where the input reports it (Web MIDI). Practice
+   * ignores it; free play holds the notes it sounds.
+   */
+  onPedal?: (down: boolean, time: number) => void;
   /** The keyboards connected now; one that went away is gone from here even if still listed. */
   readonly deviceNames: string[];
   /** MIDI outputs the app can play its notes on (Settings → MIDI keyboard). */
@@ -301,6 +306,7 @@ export class MidiInput implements MidiKeyboardInput {
     for (const pitch of pitches) this.onRelease(pitch, time);
   };
   onDevicesChanged: (names: string[]) => void = () => {};
+  onPedal: (down: boolean, time: number) => void = () => {};
   private access: MIDIAccess | null = null;
   /** The keys down on each port (by id: two keyboards of one model share a name). */
   private readonly down = new Map<string, Set<number>>();
@@ -362,12 +368,17 @@ export class MidiInput implements MidiKeyboardInput {
 
   private onMessage(e: MIDIMessageEvent): void {
     const message = parseMidiMessage(e.data);
-    if (!message) return;
+    const pedal = message ? null : parseSustainPedal(e.data);
+    if (!message && pedal === null) return;
     // Map the event's own timestamp (performance clock) onto the audio clock. A timestamp more than a
     // second away from now is on another clock (or missing): then the note happened just now.
     const localNow = performance.now() / 1000;
     const stamp = e.timeStamp / 1000;
     const time = Math.abs(localNow - stamp) < 1 ? audioTimeOf(stamp, localNow, now()) : now();
+    if (!message) {
+      this.onPedal(pedal === true, time);
+      return;
+    }
     const port = (e.currentTarget ?? e.target) as MIDIInput | null;
     const id = port?.id ?? '';
     let down = this.down.get(id);

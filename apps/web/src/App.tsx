@@ -27,6 +27,7 @@ function nav(): { route: Route; label: string }[] {
     { route: { name: 'library' }, label: t('My library') },
     { route: { name: 'player' }, label: t('Player') },
     { route: { name: 'drills' }, label: t('Drills') },
+    { route: { name: 'free-play' }, label: t('Free play') },
     { route: { name: 'sheet-music' }, label: t('Find sheet music') },
     { route: { name: 'lab' }, label: t('Detector Lab') },
     { route: { name: 'about' }, label: t('About') },
@@ -36,7 +37,8 @@ function nav(): { route: Route; label: string }[] {
 
 export function App() {
   const route = useRoute();
-  const practising = route.name === 'practice';
+  // Free play is the practice screen with no piece.
+  const practising = route.name === 'practice' || route.name === 'free-play';
   const className = practising
     ? 'app app--practice'
     : route.name === 'player'
@@ -71,6 +73,7 @@ export function App() {
           {route.name === 'player' && <Player />}
           {route.name === 'practice' && <Practice source={route.source} id={route.id} />}
           {route.name === 'drills' && <Drills page={route.page} />}
+          {route.name === 'free-play' && <Practice source="free" id="free" />}
           {route.name === 'lab' && <DetectorLab />}
           {route.name === 'about' && <About />}
           {route.name === 'sheet-music' && <SheetMusic />}

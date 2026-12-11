@@ -872,3 +872,90 @@ button.copy-link--done {
 .chord-qualities .check {
   min-height: 44px;
 }
+
+/* ---- Free play: the practice screen with no piece (Practice.tsx), and its recordings ---- */
+
+.free-play__clock {
+  font-variant-numeric: tabular-nums;
+}
+
+.free-play__recording {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.free-play__dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--bad);
+  animation: free-play-blink 1s steps(2, start) infinite;
+}
+
+@keyframes free-play-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .free-play__dot {
+    animation: none;
+  }
+}
+
+.popover__panel:has(.recordings) {
+  width: min(24rem, calc(100vw - 1rem));
+}
+
+.recordings {
+  max-height: min(60vh, 32rem);
+  overflow-y: auto;
+}
+
+.recordings__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recordings__item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.recordings__item:last-child {
+  border-bottom: 0;
+}
+
+.recordings__title {
+  width: 100%;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.recordings__meta {
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.recordings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: var(--space-1);
+}
+
+.recordings__item .error {
+  grid-column: 1 / -1;
+  margin: 0;
+}

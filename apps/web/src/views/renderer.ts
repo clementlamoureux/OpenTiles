@@ -676,6 +676,7 @@ export class PracticeRenderer {
     const colourFor = (pitch: number, base: string) => {
       const flash = flashOf.get(pitch);
       if (flash) return flash;
+      if (session.keys.has(pitch) && session.free) return p.right;
       if (session.keys.has(pitch)) return session.keys.get(pitch) === 'wrong' ? p.wrong : p.missed;
       if (expected.has(pitch)) return handOf.get(pitch) === 'left' ? p.left : p.right;
       return base;

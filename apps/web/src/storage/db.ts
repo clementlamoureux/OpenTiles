@@ -154,6 +154,19 @@ export interface DayStat {
   seconds: number;
 }
 
+/**
+ * A free-play recording (no piece): the notes as played, the sustain pedal baked into their
+ * lengths. Kept on this device only, like the library.
+ */
+export interface Recording {
+  id?: number;
+  title: string;
+  createdAt: number;
+  /** Seconds from the start to the end of the last note. */
+  duration: number;
+  notes: { pitch: number; time: number; duration: number; velocity: number }[];
+}
+
 export interface Setting {
   key: string;
   value: unknown;
@@ -165,6 +178,7 @@ class OpenTilesDb extends Dexie {
   progress!: Table<Progress, string>;
   days!: Table<DayStat, string>;
   settings!: Table<Setting, string>;
+  recordings!: Table<Recording, number>;
 
   constructor() {
     super('opentiles');
@@ -175,6 +189,7 @@ class OpenTilesDb extends Dexie {
       settings: 'key',
     });
     this.version(2).stores({ files: 'id' }).upgrade(moveFilesOutOfRows);
+    this.version(3).stores({ recordings: '++id, createdAt' });
   }
 }
 

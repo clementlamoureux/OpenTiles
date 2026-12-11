@@ -13,6 +13,8 @@ export type Route =
    * chords (a level or a set, P7-04).
    */
   | { name: 'drills'; page?: DrillPage }
+  /** Free play: the keyboard with no piece, and recordings of what was played. */
+  | { name: 'free-play' }
   | { name: 'lab' }
   | { name: 'about' }
   /** Where to find free and licensed sheet music to import. */
@@ -61,6 +63,8 @@ export function parseHash(hash: string): Route {
       return parts[1] === 'sight-reading' || parts[1] === 'chords' || parts[1] === 'scales'
         ? { name: 'drills', page: parts[1] }
         : { name: 'drills' };
+    case 'free-play':
+      return { name: 'free-play' };
     case 'lab':
       return { name: 'lab' };
     case 'about':

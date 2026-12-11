@@ -20,6 +20,16 @@ export function parseMidiMessage(
   return null;
 }
 
+/**
+ * The sustain pedal (controller 64) as Web MIDI delivers it: true when pressed (value 64 or more),
+ * false when let go, null for any other message.
+ */
+export function parseSustainPedal(data: ArrayLike<number> | null | undefined): boolean | null {
+  if (!data || data.length < 3) return null;
+  if (((data[0] ?? 0) & 0xf0) !== 0xb0 || data[1] !== 64) return null;
+  return (data[2] ?? 0) >= 64;
+}
+
 export interface NativeNote {
   pitch: number;
   velocity: number;

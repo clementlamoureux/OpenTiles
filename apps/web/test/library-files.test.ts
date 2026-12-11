@@ -104,7 +104,7 @@ describe('the upgrade from version 1', () => {
     v1.close();
 
     await db.open();
-    expect(db.verno).toBe(2);
+    expect(db.verno).toBe(3);
     const rows = await db.library.orderBy('addedAt').toArray();
     expect(rows.map((r) => [r.id, r.title, r.size, 'bytes' in r])).toEqual([
       [1, 'Plain', 10, false],

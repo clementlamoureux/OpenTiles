@@ -233,5 +233,8 @@ export default defineConfig(({ mode }) => ({
   worker: { format: 'es' },
   // The Verovio chunk is large by design and only loaded when a score view opens.
   build: { target: 'es2022', sourcemap: true, chunkSizeWarningLimit: 9000 },
-  server: { fs: { allow: [resolve(import.meta.dirname, '../..')] } },
+  server: {
+    alowedHosts: 'unloader-oxidation-tricolor.ngrok-free.dev',
+    fs: { allow: [resolve(import.meta.dirname, '../..')] },
+  },
 }));

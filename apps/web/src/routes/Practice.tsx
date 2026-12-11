@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { recordingLength } from '../freeplay/recorder';
+import { recordingToSong } from '../freeplay/song';
+import { clockTime, RecordingsPopover } from '../freeplay/Recordings';
+import type { StoredRecording } from '../freeplay/Recordings';
+import { addRecording } from '../storage/recordings';
+import { saveErrorMessage } from '../library/pending';
+import { locale } from '../i18n';
 import {
   ChevronLeft,
+  Circle,
   Gauge,
   Headphones,
   Mic,
@@ -165,8 +173,11 @@ import { t } from '../i18n';
 
 type SheetViews = typeof import('../views/sheet');
 
+/** Where the practice screen's music comes from; `free` is free play, with no piece at all. */
+export type PracticeSource = 'catalogue' | 'library' | 'drill' | 'free';
+
 interface Loaded {
-  source: 'catalogue' | 'library' | 'drill';
+  source: PracticeSource;
   song: Song;
   title: string;
   subtitle?: string;
@@ -223,6 +234,22 @@ const nextDrill = (
 
 const NO_BARS: readonly number[] = [];
 
+/** Free play's song: no notes, so nothing falls and nothing is judged. */
+function freeSong(): Song {
+  return {
+    title: 'Free play',
+    format: 'midi',
+    notes: [],
+    measures: [],
+    tempos: [{ beat: 0, bpm: 120 }],
+    timeSignatures: [],
+    keySignatures: [],
+    parts: [{ name: 'Piano' }],
+    lengthBeats: 0,
+    warnings: [],
+  };
+}
+
 const shiftOf = async (key: string) => ({ key, semitones: await loadPieceShift(key) });
 /** How long an endless drill's result stays before the next drill starts. */
 const ENDLESS_PAUSE_MS = 2500;
@@ -236,13 +263,7 @@ const unavailableReason = () =>
     secure: window.isSecureContext,
   });
 
-export function Practice({
-  source,
-  id,
-}: {
-  source: 'catalogue' | 'library' | 'drill';
-  id: string;
-}) {
+export function Practice({ source, id }: { source: PracticeSource; id: string }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<PracticePrefs | null>(null);
@@ -263,6 +284,15 @@ export function Practice({
     setLoaded(null);
     setError(null);
     const load = async (): Promise<Loaded> => {
+      if (source === 'free') {
+        return {
+          source,
+          song: freeSong(),
+          title: t('Free play'),
+          progressKey: 'free',
+          notation: { kind: 'none', reason: '' },
+        };
+      }
       if (source === 'drill' && isScaleDrillId(id)) {
         const scalePrefs = await loadScaleDrillPrefs();
         const d = loadScaleDrill(id, scalePrefs.fingers);
@@ -395,7 +425,9 @@ function PracticeView({
   const settings = useAppSettings();
   // The score engraved again once the learner's PDF has been read (P5-18).
   const [written, setWritten] = useState<{ song: Song; notation: NotationSource } | null>(null);
-  const song = written?.song ?? loadedSong;
+  // Free play: a recording being listened back, shown and played as a piece is in Listen.
+  const [replay, setReplay] = useState<{ id: number; title: string; song: Song } | null>(null);
+  const song = replay?.song ?? written?.song ?? loadedSong;
   const notation = written?.notation ?? loadedNotation;
   // A drill starts in wait mode with both hands, shows the score and nothing that gives the notes
   // away (no falling notes, no overview), and keeps the learner's choices for pieces as they are.
@@ -403,7 +435,20 @@ function PracticeView({
   // So does a scale drill (P7-20).
   const chordDrill = drill?.kind === 'chords' ? drill : null;
   const scaleDrill = drill?.kind === 'scales' ? drill : null;
+  const free = source === 'free';
   const prefs = useMemo<PracticePrefs>(() => {
+    // Free play has no piece: nothing to wait for, play along with or loop.
+    if (free) {
+      return {
+        ...savedPrefs,
+        mode: 'wait',
+        hands: 'both',
+        overview: false,
+        liveStats: false,
+        metronome: false,
+        tempo: 1,
+      };
+    }
     if (!drill) return savedPrefs;
     const atTempo = drill.kind !== 'sight' && drill.prefs.pace === 'tempo';
     return {
@@ -413,7 +458,7 @@ function PracticeView({
       overview: false,
       ...(drill.kind !== 'sight' ? { tempo: 1, accompany: false } : {}),
     };
-  }, [drill, savedPrefs]);
+  }, [drill, free, savedPrefs]);
   // A chord drill's choices after this round (the tempo ladder may move), its progress before the
   // round, and the round itself, for the result card (P7-07, P7-08).
   const [chordPrefs, setChordPrefs] = useState<ChordDrillPrefs | null>(chordDrill?.prefs ?? null);
@@ -456,10 +501,11 @@ function PracticeView({
   }, [chordDrill]);
   const remember = useCallback(
     (patch: Partial<PracticePrefs>) => {
+      if (free) return;
       if (!drill) savePracticePrefs(patch);
       else if (patch.liveStats !== undefined) savePracticePrefs({ liveStats: patch.liveStats });
     },
-    [drill],
+    [drill, free],
   );
   // The piece fitted to the learner's keyboard (P4-07), with the fingers they chose (P4-08).
   // Keyed on plain values: other settings changing must not restart the run.
@@ -469,7 +515,9 @@ function PracticeView({
     ? drill.kind === 'scales' && drill.prefs.fingers
       ? 'written'
       : 'off'
-    : settings.fingering;
+    : free
+      ? 'off'
+      : settings.fingering;
   const range = useMemo(() => keyboardRange({ size, low, keys }), [size, low, keys]);
   // Semitones the learner moved the piece by (P5-04), remembered per piece. The score is drawn
   // moved too, and suggested fingers are worked out again for the new key. It comes with the piece,
@@ -499,7 +547,11 @@ function PracticeView({
         : { ...rangeFor(prepared.played.notes.map((n) => n.pitch)), fixed: false },
     [range, prepared],
   );
-  const [session] = useState(() => new PracticeSession(prepared.played, now, null, clockSwitches));
+  const [session] = useState(() => {
+    const s = new PracticeSession(prepared.played, now, null, clockSwitches);
+    s.free = free;
+    return s;
+  });
   const [status, setStatus] = useState<SessionStatus>(() => session.status());
 
   // A MIDI piece with the learner's PDF: the PDF is read in the background whichever view is
@@ -663,7 +715,7 @@ function PracticeView({
     );
     // A run the learner plays counts in and starts by itself (P6-20); a drill waits for its first
     // note. The count-in's opening waits while it could not be heard.
-    session.countIn = !drill || (drill.kind !== 'sight' && drill.prefs.pace === 'tempo');
+    session.countIn = !free && (!drill || (drill.kind !== 'sight' && drill.prefs.pace === 'tempo'));
     session.soundReady = () => audioStarted() || keyboardOut.current !== null || soundTried.current;
     session.soundHeld = soundPaused;
     // Start from the learner's last choices.
@@ -683,7 +735,7 @@ function PracticeView({
       keys.stop();
       session.stop();
     };
-  }, [session, held, progressKey, prefs, startHands, drill, remember]);
+  }, [session, held, progressKey, prefs, startHands, drill, remember, free]);
 
   // Endless drills (P5-05): a new one follows a finished one after a moment to see the result.
   const finished = status.finished;
@@ -849,6 +901,7 @@ function PracticeView({
   // Space starts/stops playback, R restarts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (free) return;
       if ((e.target as HTMLElement | null)?.closest('input, select, textarea')) return;
       if (e.code === 'Space' && session.mode !== 'wait') {
         e.preventDefault();
@@ -1091,6 +1144,69 @@ function PracticeView({
     }
   };
 
+  // Free play: recording what is played, and listening back to a recording as to a piece.
+  const [, setClockTick] = useState(0);
+  useEffect(() => {
+    if (!status.recordingFree) return;
+    const timer = window.setInterval(() => setClockTick((n) => n + 1), 250);
+    return () => window.clearInterval(timer);
+  }, [status.recordingFree]);
+  /** True once the recording listened back has started: its end brings free play back. */
+  const replayStarted = useRef(false);
+  // The recording's song is in the session (the effect above hands every new song over): it plays
+  // as Listen plays a piece, its notes falling onto the keys.
+  useEffect(() => {
+    if (!replay || replayStarted.current || session.song !== prepared.played) return;
+    replayStarted.current = true;
+    session.setMode('listen');
+    session.start();
+  }, [replay, prepared, session]);
+  const stopReplay = () => {
+    replayStarted.current = false;
+    session.stop();
+    session.setMode('wait');
+    setReplay(null);
+  };
+  // Free play comes back once the run has been seen playing and then stops (its end, or Stop).
+  const replaySeenPlaying = useRef(false);
+  useEffect(() => {
+    if (!replay) {
+      replaySeenPlaying.current = false;
+      return;
+    }
+    if (status.playing) replaySeenPlaying.current = true;
+    else if (replaySeenPlaying.current) stopReplay();
+    // stopReplay uses only refs, the session and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replay, status.playing]);
+  const startRecording = () => {
+    if (replay) stopReplay();
+    session.startRecording();
+  };
+  const stopRecording = async () => {
+    const notes = session.stopRecording();
+    if (notes.length === 0) return;
+    const createdAt = Date.now();
+    const title = t('Recording of {date}', {
+      date: new Date(createdAt).toLocaleString(locale(), {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }),
+    });
+    try {
+      await addRecording({ title, createdAt, duration: recordingLength(notes), notes });
+    } catch (e) {
+      setInputError(saveErrorMessage(e));
+    }
+  };
+  const playRecording = async (rec: StoredRecording) => {
+    const wasPlaying = replay?.id === rec.id;
+    if (replay) stopReplay();
+    if (wasPlaying || rec.notes.length === 0) return;
+    await startSound();
+    setReplay({ id: rec.id, title: rec.title, song: recordingToSong(rec.notes, rec.title) });
+  };
+
   const mounted = useRef(true);
   /** Connects the MIDI keyboard; `quiet` when the screen does it by itself, which never prompts. */
   const connectMidi = async (quiet = false) => {
@@ -1111,6 +1227,8 @@ function PracticeView({
       input.onKeysLost = (pitches, time) => {
         for (const p of pitches) session.release(p, time);
       };
+      // Only free play uses the sustain pedal; practice plays the piece's own.
+      input.onPedal = (down, time) => session.pedal(down, time);
       // A port opening fires this too; only a real change of keyboards re-renders the screen.
       const same = (a: string[], b: string[]) => a.join('\n') === b.join('\n');
       input.onDevicesChanged = (names) => {
@@ -1244,19 +1362,21 @@ function PracticeView({
   const measureLabel = (index: number) => song.measures[index]?.number ?? String(index + 1);
 
   const backRoute: Route =
-    source === 'library'
-      ? { name: 'library' }
-      : drill
-        ? {
-            name: 'drills',
-            page:
-              drill.kind === 'chords'
-                ? 'chords'
-                : drill.kind === 'scales'
-                  ? 'scales'
-                  : 'sight-reading',
-          }
-        : { name: 'home' };
+    source === 'free'
+      ? { name: 'home' }
+      : source === 'library'
+        ? { name: 'library' }
+        : drill
+          ? {
+              name: 'drills',
+              page:
+                drill.kind === 'chords'
+                  ? 'chords'
+                  : drill.kind === 'scales'
+                    ? 'scales'
+                    : 'sight-reading',
+            }
+          : { name: 'home' };
   // Four or more notes at once on the microphone are best effort until P7-10 has numbers (Q6).
   const manyNotes = chordDrill !== null && mostNotesAtOnce(chordDrill.drill.chords) > 3;
   const nameOnly = chordDrill?.prefs.show === 'sheet' && chordDrill.prefs.names === 'name-only';
@@ -1292,36 +1412,38 @@ function PracticeView({
         </h1>
         {/* In the header since the controls became one bar (P5-09). A narrow window shows the
             step as "3/27" beside the full text, which stays one piece for screen readers. */}
-        <span className={mode === 'wait' ? 'stats stats--wait' : 'stats'} aria-live="polite">
-          {mode === 'wait' ? (
-            <>
-              <span className="stat stat--step">
-                {chordDrill
-                  ? t('Chord {step}/{count}', {
-                      step: Math.min(status.stepIndex + 1, status.stepCount),
-                      count: status.stepCount,
-                    })
-                  : t('Step {step}/{count}', {
-                      step: Math.min(status.stepIndex + 1, status.stepCount),
-                      count: status.stepCount,
-                    })}
-              </span>
-              <span className="stat stat--step-short" aria-hidden="true">
-                {Math.min(status.stepIndex + 1, status.stepCount)}/{status.stepCount}
-              </span>
-            </>
-          ) : null}
-          {/* The marks are read as words: a screen reader says nothing useful for ✓ and ✗, and
+        {!free && (
+          <span className={mode === 'wait' ? 'stats stats--wait' : 'stats'} aria-live="polite">
+            {mode === 'wait' ? (
+              <>
+                <span className="stat stat--step">
+                  {chordDrill
+                    ? t('Chord {step}/{count}', {
+                        step: Math.min(status.stepIndex + 1, status.stepCount),
+                        count: status.stepCount,
+                      })
+                    : t('Step {step}/{count}', {
+                        step: Math.min(status.stepIndex + 1, status.stepCount),
+                        count: status.stepCount,
+                      })}
+                </span>
+                <span className="stat stat--step-short" aria-hidden="true">
+                  {Math.min(status.stepIndex + 1, status.stepCount)}/{status.stepCount}
+                </span>
+              </>
+            ) : null}
+            {/* The marks are read as words: a screen reader says nothing useful for ✓ and ✗, and
               WebKit may split a mark from its number. */}
-          <span className="stat stat--ok">
-            <span aria-hidden="true">✓ {status.correct}</span>
-            <span className="visually-hidden">{t('{n} right', { n: status.correct })}</span>
+            <span className="stat stat--ok">
+              <span aria-hidden="true">✓ {status.correct}</span>
+              <span className="visually-hidden">{t('{n} right', { n: status.correct })}</span>
+            </span>
+            <span className="stat stat--bad">
+              <span aria-hidden="true">✗ {status.wrong}</span>
+              <span className="visually-hidden">{t('{n} wrong', { n: status.wrong })}</span>
+            </span>
           </span>
-          <span className="stat stat--bad">
-            <span aria-hidden="true">✗ {status.wrong}</span>
-            <span className="visually-hidden">{t('{n} wrong', { n: status.wrong })}</span>
-          </span>
-        </span>
+        )}
         <div className="session-bar__end">
           {midiSupported() ? (
             midiInput ? (
@@ -1362,7 +1484,7 @@ function PracticeView({
               </p>
             </Popover>
           )}
-          {mic ? (
+          {free ? null : mic ? (
             <>
               <span className="chip chip--live chip--pulse">
                 <Mic />
@@ -1408,21 +1530,23 @@ function PracticeView({
                 </option>
               </select>
             </label>
-            <label className="field">
-              <span className="field__label">{t('Fingers')}</span>
-              <select
-                aria-label={t('Fingering')}
-                value={settings.fingering}
-                onChange={(e) =>
-                  void updateAppSettings({ fingering: e.target.value as FingeringDisplay })
-                }
-              >
-                <option value="suggested">{t('Suggested')}</option>
-                <option value="written">{t('As written')}</option>
-                <option value="off">{t('Off')}</option>
-              </select>
-            </label>
-            {!drill && (
+            {!free && (
+              <label className="field">
+                <span className="field__label">{t('Fingers')}</span>
+                <select
+                  aria-label={t('Fingering')}
+                  value={settings.fingering}
+                  onChange={(e) =>
+                    void updateAppSettings({ fingering: e.target.value as FingeringDisplay })
+                  }
+                >
+                  <option value="suggested">{t('Suggested')}</option>
+                  <option value="written">{t('As written')}</option>
+                  <option value="off">{t('Off')}</option>
+                </select>
+              </label>
+            )}
+            {!drill && !free && (
               <div className="field">
                 <span className="field__label" id="transpose-label">
                   {t('Transpose')}
@@ -1464,7 +1588,7 @@ function PracticeView({
                 <option value="flats">{t('Flats (♭)')}</option>
               </select>
             </label>
-            {!drill && (
+            {!drill && !free && (
               <label className="check">
                 <input
                   type="checkbox"
@@ -1477,17 +1601,19 @@ function PracticeView({
                 {t('Overview of the piece')}
               </label>
             )}
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={liveStats}
-                onChange={(e) => {
-                  setLiveStats(e.target.checked);
-                  remember({ liveStats: e.target.checked });
-                }}
-              />
-              {t('Live stats')}
-            </label>
+            {!free && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={liveStats}
+                  onChange={(e) => {
+                    setLiveStats(e.target.checked);
+                    remember({ liveStats: e.target.checked });
+                  }}
+                />
+                {t('Live stats')}
+              </label>
+            )}
             {midiSupported() && (
               <label className="check">
                 <input
@@ -1517,136 +1643,180 @@ function PracticeView({
           </Popover>
         </div>
       </header>
-      <div className="bar session-controls">
-        <div className="group">
-          <div className="segmented" role="group" aria-label={t('Mode')}>
-            {(
-              [
-                ['wait', t('Wait')],
-                ['listen', t('Listen')],
-                ['play-along', t('Play along')],
-              ] as const
-            ).map(([m, label]) => (
-              <button key={m} aria-pressed={mode === m} onClick={() => changeMode(m)}>
-                {label}
+      {free ? (
+        <div className="bar session-controls">
+          <div className="group">
+            {status.recordingFree ? (
+              <button className="danger" onClick={() => void stopRecording()}>
+                <Square /> {t('Stop')}{' '}
+                <span className="free-play__clock">{clockTime(session.recordedFor())}</span>
               </button>
-            ))}
-          </div>
-          {mode !== 'wait' && (
-            <button className="primary" onClick={() => void toggle()}>
-              {status.playing ? <Square /> : <Play />}
-              {status.playing ? t('Stop') : mode === 'listen' ? t('Play') : t('Start')}
-            </button>
-          )}
-          <button className="icon-only" onClick={() => session.rebuild()} title={t('Restart')}>
-            <RotateCcw />
-            <span className="btn-label">{t('Restart')}</span>
-          </button>
-          <PlaysOnControl
-            choice={midiPlayback}
-            route={route}
-            supported={midiSupported()}
-            keyboardName={pickOutput(midiOutputs, midiDevices, midiOutput)}
-            outputs={midiOutputs}
-            outputName={midiOutput}
-            unavailableHint={playsOnUnavailableHint(unavailableReason())}
-            onChoose={choosePlayback}
-            onOutput={(output) => void updateAppSettings({ midi: { ...settings.midi, output } })}
-          />
-        </div>
-        <div className="group">
-          <div className="segmented" role="group" aria-label={t('Hands')}>
-            {(
-              [
-                ['left', t('Left')],
-                ['both', t('Both')],
-                ['right', t('Right')],
-              ] as const
-            ).map(([h, label]) => (
-              <button
-                key={h}
-                aria-pressed={hands === h}
-                // A hand the piece has no notes for (a melody alone) would leave nothing to play.
-                disabled={h !== 'both' && hands !== h && !handsInPiece.has(h)}
-                title={
-                  h !== 'both' && !handsInPiece.has(h)
-                    ? t('This piece has no notes for this hand.')
-                    : undefined
-                }
-                onClick={() => {
-                  setHands(h);
-                  remember({ hands: h });
-                  session.setHands(h);
-                }}
-              >
-                {label}
+            ) : (
+              <button className="primary" onClick={startRecording}>
+                <Circle /> {t('Record')}
               </button>
-            ))}
-          </div>
-          {hands !== 'both' && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={accompany}
-                onChange={(e) => {
-                  setAccompany(e.target.checked);
-                  remember({ accompany: e.target.checked });
-                  session.accompany = e.target.checked;
-                }}
-              />
-              {t('Play other hand')}
-            </label>
-          )}
-        </div>
-        <div className="group">
-          <MetronomeControl session={session} on={status.metronome} volume={prefs.clickVolume} />
-          <button
-            className="icon-only"
-            aria-expanded={showLoop || status.loop !== null}
-            aria-pressed={status.loop !== null}
-            onClick={() => {
-              // On, it loops the whole piece at once, so wait mode goes round again instead of
-              // ending; the bars, a drag or phrase by phrase narrow it. Off stops looping.
-              const on = !(showLoop || status.loop !== null);
-              session.setLoop(
-                on ? { fromMeasure: 0, toMeasure: Math.max(0, song.measures.length - 1) } : null,
-              );
-              setShowLoop(on);
-            }}
-            title={t('Loop a range of bars (or drag across the falling notes)')}
-          >
-            <Repeat />
-            <span className="btn-label">{t('Loop')}</span>
-          </button>
-        </div>
-        <label className="tempo" title={t('Practice tempo')}>
-          <span className="tempo__label">{t('Tempo')}</span>
-          <input
-            type="range"
-            min={25}
-            max={150}
-            step={5}
-            value={Math.round(tempo * 100)}
-            onChange={(e) => {
-              const factor = Number(e.target.value) / 100;
-              setTempo(factor);
-              remember({ tempo: factor });
-              session.setTempo(factor);
-            }}
-          />
-          <span className="tempo__value">{Math.round(tempo * 100)} %</span>
-        </label>
-        {!drill && (
-          <div className="session-controls__view">
-            <ViewToggle
-              view={view}
-              onChange={setView}
-              notation={shownNotation}
-              hasSheet={sheet !== undefined}
+            )}
+            {replay && (
+              <button className="primary" onClick={stopReplay}>
+                <Square /> {t('Stop')}
+              </button>
+            )}
+            <RecordingsPopover playing={replay?.id ?? null} onPlay={(r) => void playRecording(r)} />
+            <PlaysOnControl
+              choice={midiPlayback}
+              route={route}
+              supported={midiSupported()}
+              keyboardName={pickOutput(midiOutputs, midiDevices, midiOutput)}
+              outputs={midiOutputs}
+              outputName={midiOutput}
+              unavailableHint={playsOnUnavailableHint(unavailableReason())}
+              onChoose={choosePlayback}
+              onOutput={(output) => void updateAppSettings({ midi: { ...settings.midi, output } })}
             />
           </div>
-        )}
-      </div>
+          {replay && !status.recordingFree && (
+            <span className="free-play__recording" role="status">
+              <Headphones aria-hidden="true" /> {replay.title}
+            </span>
+          )}
+          {status.recordingFree && (
+            <span className="free-play__recording" role="status">
+              <span className="free-play__dot" aria-hidden="true" /> {t('Recording…')}
+            </span>
+          )}
+        </div>
+      ) : (
+        <div className="bar session-controls">
+          <div className="group">
+            <div className="segmented" role="group" aria-label={t('Mode')}>
+              {(
+                [
+                  ['wait', t('Wait')],
+                  ['listen', t('Listen')],
+                  ['play-along', t('Play along')],
+                ] as const
+              ).map(([m, label]) => (
+                <button key={m} aria-pressed={mode === m} onClick={() => changeMode(m)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {mode !== 'wait' && (
+              <button className="primary" onClick={() => void toggle()}>
+                {status.playing ? <Square /> : <Play />}
+                {status.playing ? t('Stop') : mode === 'listen' ? t('Play') : t('Start')}
+              </button>
+            )}
+            <button className="icon-only" onClick={() => session.rebuild()} title={t('Restart')}>
+              <RotateCcw />
+              <span className="btn-label">{t('Restart')}</span>
+            </button>
+            <PlaysOnControl
+              choice={midiPlayback}
+              route={route}
+              supported={midiSupported()}
+              keyboardName={pickOutput(midiOutputs, midiDevices, midiOutput)}
+              outputs={midiOutputs}
+              outputName={midiOutput}
+              unavailableHint={playsOnUnavailableHint(unavailableReason())}
+              onChoose={choosePlayback}
+              onOutput={(output) => void updateAppSettings({ midi: { ...settings.midi, output } })}
+            />
+          </div>
+          <div className="group">
+            <div className="segmented" role="group" aria-label={t('Hands')}>
+              {(
+                [
+                  ['left', t('Left')],
+                  ['both', t('Both')],
+                  ['right', t('Right')],
+                ] as const
+              ).map(([h, label]) => (
+                <button
+                  key={h}
+                  aria-pressed={hands === h}
+                  // A hand the piece has no notes for (a melody alone) would leave nothing to play.
+                  disabled={h !== 'both' && hands !== h && !handsInPiece.has(h)}
+                  title={
+                    h !== 'both' && !handsInPiece.has(h)
+                      ? t('This piece has no notes for this hand.')
+                      : undefined
+                  }
+                  onClick={() => {
+                    setHands(h);
+                    remember({ hands: h });
+                    session.setHands(h);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {hands !== 'both' && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={accompany}
+                  onChange={(e) => {
+                    setAccompany(e.target.checked);
+                    remember({ accompany: e.target.checked });
+                    session.accompany = e.target.checked;
+                  }}
+                />
+                {t('Play other hand')}
+              </label>
+            )}
+          </div>
+          <div className="group">
+            <MetronomeControl session={session} on={status.metronome} volume={prefs.clickVolume} />
+            <button
+              className="icon-only"
+              aria-expanded={showLoop || status.loop !== null}
+              aria-pressed={status.loop !== null}
+              onClick={() => {
+                // On, it loops the whole piece at once, so wait mode goes round again instead of
+                // ending; the bars, a drag or phrase by phrase narrow it. Off stops looping.
+                const on = !(showLoop || status.loop !== null);
+                session.setLoop(
+                  on ? { fromMeasure: 0, toMeasure: Math.max(0, song.measures.length - 1) } : null,
+                );
+                setShowLoop(on);
+              }}
+              title={t('Loop a range of bars (or drag across the falling notes)')}
+            >
+              <Repeat />
+              <span className="btn-label">{t('Loop')}</span>
+            </button>
+          </div>
+          <label className="tempo" title={t('Practice tempo')}>
+            <span className="tempo__label">{t('Tempo')}</span>
+            <input
+              type="range"
+              min={25}
+              max={150}
+              step={5}
+              value={Math.round(tempo * 100)}
+              onChange={(e) => {
+                const factor = Number(e.target.value) / 100;
+                setTempo(factor);
+                remember({ tempo: factor });
+                session.setTempo(factor);
+              }}
+            />
+            <span className="tempo__value">{Math.round(tempo * 100)} %</span>
+          </label>
+          {!drill && (
+            <div className="session-controls__view">
+              <ViewToggle
+                view={view}
+                onChange={setView}
+                notation={shownNotation}
+                hasSheet={sheet !== undefined}
+              />
+            </div>
+          )}
+        </div>
+      )}
       <div className="bar session-status">
         {firstTry && firstTry.judged > 0 && (
           <span className="stat" data-testid="chord-first-try">

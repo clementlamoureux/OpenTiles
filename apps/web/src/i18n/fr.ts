@@ -1205,4 +1205,17 @@ export const fr: Readonly<Record<string, string>> = {
   'Scales under 80 % right at the first try come more often, once you have played a few rounds.':
     'Les gammes réussies du premier coup moins de 80 % du temps reviennent plus souvent, une fois que tu as joué quelques séries.',
   'Start scales': 'Commencer les gammes',
+  // Free play
+  'Free play': 'Jeu libre',
+  'Recording…': 'Enregistrement…',
+  'Recording of {date}': 'Enregistrement du {date}',
+  Recordings: 'Enregistrements',
+  'Nothing recorded yet. Press Record, play, then Stop.':
+    'Aucun enregistrement pour l’instant. Appuie sur Enregistrer, joue, puis sur Arrêter.',
+  'Name of the recording': 'Nom de l’enregistrement',
+  '1 note': '1 note',
+  '{n} notes': '{n} notes',
+  'MIDI file': 'Fichier MIDI',
+  'WAV file': 'Fichier WAV',
+  'Add to my library': 'Ajouter à ma bibliothèque',
 };
