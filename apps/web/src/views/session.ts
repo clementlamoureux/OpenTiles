@@ -115,15 +115,26 @@ export interface LoopRunReport extends LoopRunOutcome {
   seconds: number;
 }
 
-/** How long the audio clock may stand still before the steady clock holds the picture (s): longer than
- * a Bluetooth buffer step, shorter than the 0.08 s it would otherwise run ahead before snapping back. */
+/**
+ * The least the audio clock may stand still before the steady clock holds the picture (s), and the
+ * least it may be off before the picture jumps to it. Both grow with the steps the audio clock is
+ * seen to take (`steadyClock`).
+ */
 const STEADY_HOLD = 0.075;
+const STEADY_SNAP = 0.08;
+/** A wait between two moves of the audio clock longer than this is a stall, not a buffer (s). */
+const STEADY_STEP_CAP = 0.25;
+/** How much of its error the picture takes up at each new reading of the audio clock. */
+const STEADY_GAIN = 0.08;
 
 /**
- * A clock for drawing. `AudioContext.currentTime` advances in steps of a whole audio buffer (several
- * milliseconds, more on Bluetooth and Safari), so a frame that reads it sees uneven jumps and the
- * falling notes judder. This one runs on the display's own timer and is nudged toward the audio
- * clock, so it never drifts from the sound but never steps either.
+ * A clock for drawing. `AudioContext.currentTime` advances in steps of a whole audio buffer: a few
+ * milliseconds on a desktop, more on Bluetooth and Safari, and 80 ms or more on Android's normal
+ * output (the one a tablet whose low-latency output stays silent is moved to, audio/context.ts). A
+ * frame that reads it sees uneven jumps and the falling notes judder. This one runs on the
+ * display's own timer and is nudged toward the audio clock each time that clock moves, so it never
+ * drifts from the sound but never steps either. It learns how long the audio clock's steps are, so
+ * a long buffer is not taken for the sound standing still.
  */
 export function steadyClock(
   real: () => number,
@@ -137,17 +148,24 @@ export function steadyClock(
   let seenReal = Number.NaN;
   let seenSince = 0;
   let holding = false;
+  /** The longest recent wait between two moves of the audio clock (s), slowly forgotten. */
+  let step = 0;
   return () => {
     const r = real();
     const p = perf();
     if (!ready) {
       anchorReal = r;
       anchorPerf = p;
+      seenReal = r;
+      seenSince = p;
       ready = true;
     }
     if (r !== seenReal) {
+      const gap = p - seenSince;
       seenReal = r;
       seenSince = p;
+      // A wait a buffer long is a step of the clock, even one the picture was held for.
+      if (gap < STEADY_STEP_CAP) step = Math.max(gap, step * 0.99);
       if (holding) {
         // The sound goes on: start again from it, without stepping back from the held picture.
         holding = false;
@@ -156,21 +174,21 @@ export function steadyClock(
         last = Math.max(last, r);
         return last;
       }
-    } else if (p - seenSince > STEADY_HOLD && Number.isFinite(last)) {
+      // Only a fresh reading says where the sound is; a stale one lags by up to a whole buffer.
+      const error = r - (anchorReal + (p - anchorPerf));
+      if (Math.abs(error) > Math.max(STEADY_SNAP, 1.5 * step + 0.03)) {
+        anchorReal = r;
+        anchorPerf = p;
+        last = r;
+        return r;
+      }
+      anchorReal += error * STEADY_GAIN;
+    } else if (p - seenSince > Math.max(STEADY_HOLD, 2 * step + 0.02) && Number.isFinite(last)) {
       // The audio clock stands still (iPadOS interrupted the sound, or a route change stalled it):
       // the picture waits with it instead of running ahead and snapping back again and again.
       holding = true;
       return last;
     }
-    const predicted = anchorReal + (p - anchorPerf);
-    const error = r - predicted;
-    if (Math.abs(error) > 0.08) {
-      anchorReal = r;
-      anchorPerf = p;
-      last = r;
-      return r;
-    }
-    anchorReal += error * 0.04;
     last = Math.max(last, anchorReal + (p - anchorPerf));
     return last;
   };

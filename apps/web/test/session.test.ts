@@ -327,6 +327,40 @@ describe('steady clock', () => {
     expect(Math.abs((seen.at(-1) ?? 0) - audio)).toBeLessThan(0.02);
   });
 
+  it('moves evenly on the long, uneven buffers of Android\'s normal output', async () => {
+    // A tablet whose low-latency output stays silent plays on the normal one, whose clock moves in
+    // steps of 85 ms or more, each a little early or late. The picture held still at every step
+    // (taking it for a stall) and then jumped: the falling notes stuttered.
+    const { steadyClock } = await import('../src/views/session');
+    for (const buffer of [0.085, 0.17]) {
+      let perf = 0;
+      let audio = 0;
+      let k = 1;
+      let seed = 1;
+      const jitter = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      let nextAt = buffer;
+      const clock = steadyClock(
+        () => audio,
+        () => perf,
+      );
+      const seen: number[] = [];
+      for (let frame = 0; frame < 600; frame++) {
+        perf += 1 / 60;
+        while (perf >= nextAt) {
+          audio = k * buffer;
+          k += 1;
+          nextAt = k * buffer + buffer * 0.4 * jitter();
+        }
+        seen.push(clock());
+      }
+      // After a second to learn the steps, every frame moves about one frame's time.
+      const steps = seen.slice(60).map((t, i) => t - (seen[i + 59] ?? 0));
+      expect(Math.min(...steps)).toBeGreaterThan(0.7 / 60);
+      expect(Math.max(...steps)).toBeLessThan(1.3 / 60);
+      expect(Math.abs((seen.at(-1) ?? 0) - audio)).toBeLessThan(buffer);
+    }
+  });
+
   it('holds still while the audio clock stands still, then goes on without a step back', async () => {
     // iPadOS interrupted the sound, or a route change stalled it, with a run on screen: the picture
     // waits with the sound rather than running ahead and snapping back several times a second.
